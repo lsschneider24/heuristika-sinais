@@ -9,3 +9,4 @@
 | **BL-05** | Estratégia `fatorial_multifactor` (Fase 2) — somente paper trading prospectivo | Z-Score Value+Momentum+Quality+LowVol com testes sintéticos | Completa | Planejado |
 | **BL-06** | Acompanhamento periódico das carteiras simuladas | Registro mensal de aderência, drift e propostas no painel `/carteiras` | Módulo | Em operação |
 | **BL-07** | Adaptador opcional de LLM (desligado por padrão) | `LLM_ENABLED=false` por padrão; se ligado, respeita `max_requests_per_minute=5` e fallback determinístico | Módulo | Implementado (desligado) |
+| **BL-08** | Migração e Hospedagem no Cloudflare Pages com banco SQLite no Cloudflare D1 | Deploy no Cloudflare Pages com banco serverless D1 (SQLite na nuvem) | Completa | Pendente (decisão usuário) |

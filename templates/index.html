@@ -26,12 +26,9 @@
         {{ t.hero_desc|safe }}
       </p>
       <div class="hero-buttons stagger-4">
-        {% if is_vip %}
-          <a href="{{ url_for('vip_area') }}" class="btn btn-electric">{{ t.hero_cta_panel }}</a>
-        {% else %}
-          <a href="#planos" class="btn btn-electric">{{ t.hero_cta_vip }}</a>
-          <a href="{{ url_for('login') }}" class="btn btn-outline">{{ t.hero_cta_sub }}</a>
-        {% endif %}
+        <a href="{{ url_for('vip_area') }}" class="btn btn-electric">Abrir Sinais VIP ↗</a>
+        <a href="{{ url_for('vip_area') }}" class="btn btn-outline" style="border-color:#10b981; color:#10b981; font-weight:700;">⚡ Executar Varredura</a>
+        <a href="#planos" class="btn btn-outline">{{ t.hero_cta_vip }}</a>
       </div>
     </div>
 
@@ -121,7 +118,8 @@
         Acesse direto os sinais selecionados pelo Analista Avançado (Score 0–100), com entrada, alvos, stop e compartilhamento em 1 clique no WhatsApp.
       </p>
       <div style="display:flex; gap:10px; flex-wrap:wrap;">
-        <a href="{{ url_for('vip_area') if is_vip else url_for('login') }}" class="btn btn-sm btn-electric">Abrir Sinais VIP ↗</a>
+        <a href="{{ url_for('vip_area') }}" class="btn btn-sm btn-electric">Abrir Sinais VIP ↗</a>
+        <a href="{{ url_for('vip_area') }}" class="btn btn-sm btn-outline" style="border-color:#10b981; color:#10b981; font-weight:700;">⚡ Executar Varredura</a>
         <a href="#simulador-rendimento" class="btn btn-sm btn-outline" style="background:rgba(255,255,255,0.08)!important; color:#fff!important; border-color:rgba(255,255,255,0.28)!important;">Simular desde 01/01/2026</a>
       </div>
     </div>

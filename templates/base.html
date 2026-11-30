@@ -39,8 +39,8 @@
           <a href="{{ url_for('vip_area') }}" class="btn btn-sm btn-electric {% if request.endpoint == 'vip_area' %}nav-btn-active{% endif %}">Sinais VIP</a>
           <a href="{{ url_for('logout') }}" class="btn btn-sm btn-outline">{{ t.nav_logout }}</a>
         {% else %}
+          <a href="{{ url_for('vip_area') }}" class="btn btn-sm btn-electric">Sinais VIP</a>
           <a href="{{ url_for('login') }}" class="btn btn-sm btn-outline {% if request.endpoint == 'login' %}nav-btn-active{% endif %}">{{ t.nav_login }}</a>
-          <a href="{{ url_for('index') }}#planos" class="btn btn-sm btn-electric">{{ t.nav_vip_cta }}</a>
         {% endif %}
       </div>
     </div>

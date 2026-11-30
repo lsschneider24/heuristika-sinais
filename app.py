@@ -1104,6 +1104,23 @@ def admin_scan_now():
     return redirect(url_for("admin_panel", tab="auditoria"))
 
 
+@app.route("/api/scan-now", methods=["GET", "POST"])
+def api_scan_now():
+    """Varredura de mercado em tempo real aberta (sem exigir login)."""
+    try:
+        res = signals_engine.scan_and_generate_signals(max_new_per_run=3)
+        return jsonify({
+            "ok": True,
+            "checked": res.get("checked", 0),
+            "created_count": res.get("created_count", 0),
+            "skipped_duplicate": res.get("skipped_duplicate", 0),
+            "message": f"Varredura concluída: {res.get('checked', 0)} ativos analisados, {res.get('created_count', 0)} novos sinais publicados ({res.get('skipped_duplicate', 0)} ignorados por anti-duplicidade)."
+        })
+    except Exception as exc:
+        logger.exception("Erro ao executar varredura sem login: %s", exc)
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
 @app.route("/admin/toggle-setting", methods=["POST"])
 @admin_required
 def admin_toggle_setting():
