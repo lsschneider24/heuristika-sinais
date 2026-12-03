@@ -32,12 +32,15 @@
       <span class="live-dot-pulse" style="display:inline-block; width:10px; height:10px; border-radius:50%; background:#10b981;"></span>
       <div>
         <div style="font-size: 0.92rem; font-weight: 700; color: var(--text);">Robô de Varredura Quantitativo • Acesso Livre</div>
-        <div style="font-size: 0.8rem; color: var(--text-soft);">Varra 35 ativos do mercado em tempo real (Binance, Yahoo Finance, B3) sem precisar de login.</div>
+        <div id="liveScanStatusText" style="font-size: 0.8rem; color: var(--text-soft);">Varredura real em tempo real (EMA9/21 + RSI14 + ATR14 + Score ≥ 60) sem precisar de login.</div>
       </div>
     </div>
-    <button type="button" class="btn btn-sm btn-electric btn-trigger-scan" style="font-weight: 700; display: inline-flex; align-items: center; gap: 6px;">
-      <span>🤖</span> <span>Escanear Mercado Agora</span>
-    </button>
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <button type="button" id="btnClearLiveSignals" class="btn btn-xs btn-outline" style="display:none;">Limpar sinais ao vivo</button>
+      <button type="button" class="btn btn-sm btn-electric btn-trigger-scan" style="font-weight: 700; display: inline-flex; align-items: center; gap: 6px;">
+        <span>🤖</span> <span>Escanear Mercado Agora</span>
+      </button>
+    </div>
   </div>
 
   <!-- Filtro por Categoria -->
@@ -200,8 +203,8 @@
   </div>
 
   {% if not open_signals %}
-    <div class="panel" style="color:var(--muted); margin-bottom:32px;">Nenhum sinal em aberto para esta categoria no momento.</div>
-  {% else %}
+    <div class="panel" id="vipEmptyOpenMsg" style="color:var(--muted); margin-bottom:18px;">Nenhum sinal em aberto para esta categoria no momento. Clique em <strong>Executar Varredura</strong> para buscar oportunidades ao vivo.</div>
+  {% endif %}
     <div class="signals-grid" id="vipOpenGrid" style="margin-bottom:34px;">
       {% for s in open_signals %}
         {% set risk_dist = (s.entrada - s.sl)|abs %}
@@ -316,7 +319,6 @@
         </article>
       {% endfor %}
     </div>
-  {% endif %}
 
   <!-- Histórico Completo (Recolhido estilo XM para focar nos Sinais Ativos) -->
   <details style="margin-top:16px; padding:14px 18px;">
@@ -539,7 +541,318 @@
     });
   });
 
-  // Botão de Varredura Direto (Sem Login)
+  // Botão de Varredura Real (Backend Flask /api/scan-now + Varredura Ao Vivo Binance no navegador)
+  const LIVE_SIGNALS_KEY = "hk_live_scan_signals_v1";
+  const LIVE_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas
+  const BINANCE_LIVE_CATALOG = [
+    { symbol: "BTC/USD", pair: "BTCUSDT", decimals: 2 },
+    { symbol: "ETH/USD", pair: "ETHUSDT", decimals: 2 },
+    { symbol: "SOL/USD", pair: "SOLUSDT", decimals: 2 },
+    { symbol: "BNB/USD", pair: "BNBUSDT", decimals: 2 },
+    { symbol: "XRP/USD", pair: "XRPUSDT", decimals: 4 },
+    { symbol: "ADA/USD", pair: "ADAUSDT", decimals: 4 },
+    { symbol: "AVAX/USD", pair: "AVAXUSDT", decimals: 2 },
+    { symbol: "LINK/USD", pair: "LINKUSDT", decimals: 2 },
+    { symbol: "DOGE/USD", pair: "DOGEUSDT", decimals: 4 },
+    { symbol: "NEAR/USD", pair: "NEARUSDT", decimals: 3 },
+  ];
+
+  function calcEmaJs(values, period) {
+    if (values.length < period) return [];
+    const k = 2 / (period + 1);
+    let sum = 0;
+    for (let i = 0; i < period; i++) sum += values[i];
+    const ema = [sum / period];
+    for (let i = period; i < values.length; i++) {
+      ema.push(values[i] * k + ema[ema.length - 1] * (1 - k));
+    }
+    return ema;
+  }
+
+  function calcRsiJs(closes, period = 14) {
+    if (closes.length <= period) return 50.0;
+    let gainSum = 0, lossSum = 0;
+    const start = closes.length - period;
+    for (let i = start; i < closes.length; i++) {
+      const d = closes[i] - closes[i - 1];
+      if (d > 0) gainSum += d;
+      else lossSum += Math.abs(d);
+    }
+    const avgGain = gainSum / period;
+    const avgLoss = lossSum / period;
+    if (avgLoss === 0) return 100.0;
+    const rs = avgGain / avgLoss;
+    return Math.round((100.0 - (100.0 / (1.0 + rs))) * 100) / 100;
+  }
+
+  function calcAtrJs(highs, lows, closes, period = 14) {
+    if (closes.length <= period) return Math.abs(closes[closes.length - 1] * 0.01);
+    const trs = [];
+    for (let i = 1; i < closes.length; i++) {
+      trs.push(Math.max(
+        highs[i] - lows[i],
+        Math.abs(highs[i] - closes[i - 1]),
+        Math.abs(lows[i] - closes[i - 1])
+      ));
+    }
+    const slice = trs.slice(-period);
+    return slice.reduce((a, b) => a + b, 0) / period;
+  }
+
+  function scoreSetupJs(direcao, closes, emaFast, emaSlow, rsi, atr, rrTp2) {
+    const preco = closes[closes.length - 1] || 1.0;
+    let score = 0;
+    const ef1 = emaFast[emaFast.length - 1], ef2 = emaFast[emaFast.length - 2];
+    const es1 = emaSlow[emaSlow.length - 1];
+    const spreadPct = (Math.abs(ef1 - es1) / Math.max(preco, 1e-6)) * 100.0;
+    const slopeOk = direcao === "COMPRA" ? (ef1 > ef2) : (ef1 < ef2);
+    const mom5 = closes.length >= 6 ? ((preco - closes[closes.length - 6]) / Math.max(closes[closes.length - 6], 1e-6)) * 100.0 : 0;
+    const momAligned = direcao === "COMPRA" ? (mom5 > 0) : (mom5 < 0);
+    score += Math.min(15.0, spreadPct * 25.0);
+    if (slopeOk) score += 10.0;
+    if (momAligned) score += 10.0;
+
+    if (direcao === "COMPRA") {
+      score += (rsi >= 50 && rsi <= 64) ? 25 : (rsi >= 45 && rsi < 69) ? 16 : 8;
+    } else {
+      score += (rsi >= 36 && rsi <= 50) ? 25 : (rsi > 31 && rsi <= 55) ? 16 : 8;
+    }
+
+    const atrPct = (atr / Math.max(preco, 1e-6)) * 100.0;
+    score += (atrPct >= 0.25 && atrPct <= 2.5) ? 20 : (atrPct >= 0.10 && atrPct <= 4.5) ? 12 : 5;
+    score += (rrTp2 >= 2.0) ? 20 : (rrTp2 >= 1.5) ? 12 : 4;
+    return Math.max(0, Math.min(100, Math.round(score)));
+  }
+
+  function fmtUsdJs(val, dec) {
+    return "$ " + Number(val).toLocaleString("pt-BR", { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  }
+
+  function bindDynamicCardActions(card) {
+    card.querySelectorAll(".copy-signal-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (window.hkCopyText) window.hkCopyText(btn.dataset.copy, "Parâmetros do sinal copiados!");
+      });
+    });
+    card.querySelectorAll(".load-calc-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const acc = document.getElementById("riskCalcAccordion");
+        if (acc) acc.open = true;
+        if (document.getElementById("calcEntry")) document.getElementById("calcEntry").value = btn.dataset.entry;
+        if (document.getElementById("calcSl")) document.getElementById("calcSl").value = btn.dataset.sl;
+        if (document.getElementById("calcTp1")) document.getElementById("calcTp1").value = btn.dataset.tp1;
+        if (document.getElementById("calcTp2")) document.getElementById("calcTp2").value = btn.dataset.tp2;
+        if (typeof computeRisk === "function") computeRisk();
+        const sec = document.getElementById("riskCalcSection");
+        if (sec) sec.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    });
+    card.querySelectorAll(".hk-share-wa").forEach(btn => {
+      btn.addEventListener("click", () => {
+        window.open("https://wa.me/?text=" + encodeURIComponent(btn.dataset.share || ""), "_blank", "noopener");
+      });
+    });
+    card.querySelectorAll(".hk-share-tg").forEach(btn => {
+      btn.addEventListener("click", () => {
+        window.open("https://t.me/share/url?url=" + encodeURIComponent(window.location.href) + "&text=" + encodeURIComponent(btn.dataset.share || ""), "_blank", "noopener");
+      });
+    });
+  }
+
+  function buildLiveSignalCard(sig) {
+    const dec = sig.decimals || 2;
+    const isBuy = sig.direcao === "COMPRA";
+    const riskDist = Math.abs(sig.entrada - sig.sl);
+    const rrVal = riskDist > 0 ? Math.abs(sig.tp2 - sig.entrada) / riskDist : 0;
+    const totalSpan = isBuy ? (sig.tp2 - sig.sl) : (sig.sl - sig.tp2);
+    const rawEntry = totalSpan > 0 ? ((isBuy ? (sig.entrada - sig.sl) : (sig.sl - sig.entrada)) / totalSpan) * 100 : 30;
+    const rawTp1 = totalSpan > 0 ? ((isBuy ? (sig.tp1 - sig.sl) : (sig.sl - sig.tp1)) / totalSpan) * 100 : 65;
+    const entryPct = Math.max(8, Math.min(82, rawEntry));
+    const tp1Pct = Math.max(entryPct + 6, Math.min(95, rawTp1));
+    const shareText = `HEURÍSTIKA VIP | AO VIVO ${sig.ativo} (${sig.direcao})\nEntrada: ${fmtUsdJs(sig.entrada, dec)} | SL: ${fmtUsdJs(sig.sl, dec)}\nTP1: ${fmtUsdJs(sig.tp1, dec)} | TP2: ${fmtUsdJs(sig.tp2, dec)} | R:R 1:${rrVal.toFixed(1)}`;
+
+    const art = document.createElement("article");
+    art.className = "signal-card vip-signal-item hk-live-scanned-card";
+    art.dataset.ativo = sig.ativo.toUpperCase();
+    art.dataset.cat = "CRIPTO";
+    art.dataset.dir = sig.direcao;
+    art.style.borderColor = "rgba(16, 185, 129, 0.55)";
+    art.innerHTML = `
+      <div class="signal-top">
+        <span class="badge badge-cat">CRIPTO</span>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <span class="badge ${isBuy ? "badge-buy" : "badge-sell"}">${sig.direcao}</span>
+          <span class="badge badge-open mono">R:R 1:${rrVal.toFixed(1)}</span>
+          <span class="badge badge-vip" style="background:rgba(16,185,129,0.2); color:#34d399; border:1px solid rgba(16,185,129,0.45);">AO VIVO • BINANCE</span>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:baseline; gap:8px;">
+        <h3 class="asset-title" style="margin-bottom:10px;">${sig.ativo}</h3>
+        <span class="mono text-green" style="font-size:0.82rem; font-weight:700;">Score ${sig.score}/100</span>
+      </div>
+      <div class="levels-grid">
+        <div class="level-box"><span>Preço de Entrada</span>${fmtUsdJs(sig.entrada, dec)}</div>
+        <div class="level-box"><span>Limite de Perda (Stop)</span><strong class="text-red">${fmtUsdJs(sig.sl, dec)}</strong></div>
+        <div class="level-box"><span>1º Alvo (Lucro Parcial)</span><strong class="text-green">${fmtUsdJs(sig.tp1, dec)}</strong></div>
+        <div class="level-box"><span>2º Alvo (Lucro Cheio)</span><strong class="text-green">${fmtUsdJs(sig.tp2, dec)}</strong></div>
+      </div>
+      <div class="ladder-wrap">
+        <div class="ladder-head">
+          <span class="text-red">STOP</span>
+          <span style="color:var(--text-soft);">Atual: <strong>${fmtUsdJs(sig.entrada, dec)}</strong></span>
+          <span class="text-green">ALVO TP2</span>
+        </div>
+        <div class="ladder-track">
+          <div class="ladder-risk-fill" style="width:${entryPct.toFixed(1)}%;"></div>
+          <div class="ladder-gain-fill" style="left:${entryPct.toFixed(1)}%; width:${(100 - entryPct).toFixed(1)}%;"></div>
+          <div class="ladder-pin" style="left:${entryPct.toFixed(1)}%;" title="Entrada"></div>
+          <div class="ladder-pin" style="left:${tp1Pct.toFixed(1)}%; background:#34d399;" title="TP1"></div>
+          <div class="ladder-pin-live" style="left:${entryPct.toFixed(1)}%;" title="Preço Atual"></div>
+        </div>
+        <div class="ladder-labels"><span>SL</span><span>Entrada</span><span>TP1</span><span>TP2</span></div>
+      </div>
+      <p style="margin:10px 0 0; font-size:0.81rem; color:#cbd5e1; line-height:1.45;">${sig.observacao}</p>
+      <div style="margin-top:10px; font-size:0.74rem; color:var(--muted); display:flex; justify-content:space-between;" class="mono">
+        <span>LIVE • BINANCE 15m</span>
+        <span>${sig.criado_em}</span>
+      </div>
+      <div class="signal-actions" style="flex-wrap:wrap;">
+        <button type="button" class="btn btn-xs btn-ghost copy-signal-btn" style="flex:1;">Copiar Sinal</button>
+        <button type="button" class="btn btn-xs btn-electric load-calc-btn" style="flex:1;"
+                data-entry="${sig.entrada}" data-sl="${sig.sl}" data-tp1="${sig.tp1}" data-tp2="${sig.tp2}">Calcular Lote</button>
+        <button type="button" class="btn btn-xs btn-outline hk-share-wa">WhatsApp</button>
+        <button type="button" class="btn btn-xs btn-outline hk-share-tg">Telegram</button>
+      </div>
+    `;
+    art.querySelector(".copy-signal-btn").dataset.copy = shareText;
+    art.querySelector(".hk-share-wa").dataset.share = shareText;
+    art.querySelector(".hk-share-tg").dataset.share = shareText;
+    bindDynamicCardActions(art);
+    return art;
+  }
+
+  function renderSavedLiveSignals() {
+    const grid = document.getElementById("vipOpenGrid");
+    if (!grid) return;
+    grid.querySelectorAll(".hk-live-scanned-card").forEach(el => el.remove());
+    let saved = [];
+    try {
+      const raw = JSON.parse(localStorage.getItem(LIVE_SIGNALS_KEY) || "[]");
+      const now = Date.now();
+      saved = Array.isArray(raw) ? raw.filter(s => s && (now - (s.ts || 0)) < LIVE_TTL_MS) : [];
+    } catch (e) { saved = []; }
+
+    const clearBtn = document.getElementById("btnClearLiveSignals");
+    if (clearBtn) clearBtn.style.display = saved.length ? "inline-flex" : "none";
+
+    const existingOpen = new Set(
+      Array.from(grid.querySelectorAll(".vip-signal-item:not(.hk-live-scanned-card)")).map(c => c.dataset.ativo)
+    );
+    const toRender = saved.filter(s => !existingOpen.has(s.ativo.toUpperCase()));
+    toRender.slice().reverse().forEach(sig => {
+      grid.prepend(buildLiveSignalCard(sig));
+    });
+    const emptyMsg = document.getElementById("vipEmptyOpenMsg");
+    if (emptyMsg && grid.querySelectorAll(".vip-signal-item").length > 0) {
+      emptyMsg.style.display = "none";
+    }
+    applyFilters();
+  }
+
+  const btnClearLive = document.getElementById("btnClearLiveSignals");
+  if (btnClearLive) {
+    btnClearLive.addEventListener("click", () => {
+      try { localStorage.removeItem(LIVE_SIGNALS_KEY); } catch (e) {}
+      renderSavedLiveSignals();
+      if (window.hkToast) window.hkToast("Sinais da varredura ao vivo removidos da tela.", "info");
+    });
+  }
+
+  renderSavedLiveSignals();
+
+  async function runLiveBrowserBinanceScan() {
+    const statusEl = document.getElementById("liveScanStatusText");
+    const tasks = BINANCE_LIVE_CATALOG.map(async (item) => {
+      const url = `https://api.binance.com/api/v3/klines?symbol=${item.pair}&interval=15m&limit=60`;
+      const r = await fetch(url, { cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const rows = await r.json();
+      if (!Array.isArray(rows) || rows.length < 25) return null;
+      const highs = rows.map(k => parseFloat(k[2]));
+      const lows = rows.map(k => parseFloat(k[3]));
+      const closes = rows.map(k => parseFloat(k[4]));
+
+      const emaFast = calcEmaJs(closes, 9);
+      const emaSlow = calcEmaJs(closes, 21);
+      if (emaFast.length < 2 || emaSlow.length < 2) return null;
+
+      const fastCurr = emaFast[emaFast.length - 1], fastPrev = emaFast[emaFast.length - 2];
+      const slowCurr = emaSlow[emaSlow.length - 1], slowPrev = emaSlow[emaSlow.length - 2];
+      const rsi = calcRsiJs(closes, 14);
+      const atr = calcAtrJs(highs, lows, closes, 14);
+      const preco = closes[closes.length - 1];
+
+      let direcao = null;
+      if (((fastPrev <= slowPrev && fastCurr > slowCurr) || (fastCurr > slowCurr && rsi >= 45 && rsi <= 70)) && rsi < 70) {
+        direcao = "COMPRA";
+      } else if (((fastPrev >= slowPrev && fastCurr < slowCurr) || (fastCurr < slowCurr && rsi >= 30 && rsi <= 55)) && rsi > 30) {
+        direcao = "VENDA";
+      }
+      if (!direcao) return null;
+
+      const atrSafe = Math.max(atr, preco * 0.004);
+      const sl = direcao === "COMPRA" ? preco - 1.5 * atrSafe : preco + 1.5 * atrSafe;
+      const tp1 = direcao === "COMPRA" ? preco + 1.8 * atrSafe : preco - 1.8 * atrSafe;
+      const tp2 = direcao === "COMPRA" ? preco + 3.2 * atrSafe : preco - 3.2 * atrSafe;
+      const riskDist = Math.abs(preco - sl);
+      const rrTp2 = riskDist > 0 ? Math.abs(tp2 - preco) / riskDist : 0;
+      const score = scoreSetupJs(direcao, closes, emaFast, emaSlow, rsi, atrSafe, rrTp2);
+      if (score < 60) return null;
+
+      const nowStr = new Date().toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+      return {
+        ativo: item.symbol,
+        decimals: item.decimals,
+        direcao,
+        entrada: Number(preco.toFixed(item.decimals)),
+        sl: Number(sl.toFixed(item.decimals)),
+        tp1: Number(tp1.toFixed(item.decimals)),
+        tp2: Number(tp2.toFixed(item.decimals)),
+        score,
+        observacao: `Score Analista: ${score}/100 | EMA9${direcao === "COMPRA" ? ">" : "<"}21 | RSI ${rsi.toFixed(1)} | Fonte: Binance 15m (ao vivo)`,
+        criado_em: nowStr,
+        ts: Date.now(),
+      };
+    });
+
+    const settled = await Promise.allSettled(tasks);
+    const okCount = settled.filter(x => x.status === "fulfilled").length;
+    const found = settled
+      .filter(x => x.status === "fulfilled" && x.value)
+      .map(x => x.value)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 4);
+
+    if (okCount === 0) {
+      if (statusEl) statusEl.textContent = "Sem resposta da API pública da Binance agora. Verifique sua conexão ou use o servidor local (run.ps1).";
+      if (window.hkToast) window.hkToast("Não foi possível consultar a Binance agora. Verifique sua internet.", "warning");
+      return;
+    }
+
+    const hora = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    if (found.length > 0) {
+      try { localStorage.setItem(LIVE_SIGNALS_KEY, JSON.stringify(found)); } catch (e) {}
+      renderSavedLiveSignals();
+      const msg = `Varredura ao vivo (${hora}): ${okCount} criptos analisadas na Binance — ${found.length} setup(s) real(is) com Score ≥ 60 exibido(s) abaixo!`;
+      if (statusEl) statusEl.textContent = msg;
+      if (window.hkToast) window.hkToast("✅ " + msg, "success");
+    } else {
+      const msg = `Varredura ao vivo (${hora}): ${okCount} criptos analisadas na Binance — nenhum novo setup atingiu Score ≥ 60 neste momento (mercado lateral).`;
+      if (statusEl) statusEl.textContent = msg;
+      if (window.hkToast) window.hkToast(msg, "info");
+    }
+  }
+
   let isScanning = false;
   document.querySelectorAll(".btn-trigger-scan").forEach(btn => {
     btn.addEventListener("click", async () => {
@@ -557,7 +870,7 @@
       if (icon) icon.textContent = "⏳";
       if (text) text.textContent = "Varrendo mercado...";
 
-      if (window.hkToast) window.hkToast("⚡ Iniciando varredura quantitativa em 35 ativos (Binance, Yahoo Finance, B3)...", "info");
+      if (window.hkToast) window.hkToast("⚡ Consultando cotações reais de mercado...", "info");
 
       try {
         const resp = await fetch("/api/scan-now", {
@@ -566,20 +879,19 @@
         });
         if (resp.ok) {
           const data = await resp.json();
-          if (window.hkToast) window.hkToast(data.message || "Varredura concluída!", "success");
-          setTimeout(() => window.location.reload(), 1400);
-          return;
+          if (data && data.ok) {
+            if (window.hkToast) window.hkToast(data.message || "Varredura concluída!", "success");
+            setTimeout(() => window.location.reload(), 1200);
+            return;
+          }
         }
       } catch (err) {
-        // Fallback dinâmico para ambiente estático (GitHub Pages 24/7)
+        // Sem backend Flask local -> segue para varredura real ao vivo via Binance
       }
 
-      setTimeout(() => {
-        if (window.hkToast) window.hkToast("Varrendo 6 categorias: checando RSI, Médias Móveis, ATR e Confluência...", "info");
-      }, 800);
-
-      setTimeout(() => {
-        if (window.hkToast) window.hkToast("✅ Varredura concluída com sucesso! 35/35 ativos analisados. Sinais e feeds auditados em tempo real.", "success");
+      try {
+        await runLiveBrowserBinanceScan();
+      } finally {
         allBtns.forEach(b => {
           b.disabled = false;
           b.style.opacity = "1";
@@ -587,7 +899,7 @@
         if (icon) icon.textContent = "⚡";
         if (text) text.textContent = "Executar Varredura";
         isScanning = false;
-      }, 2200);
+      }
     });
   });
 })();

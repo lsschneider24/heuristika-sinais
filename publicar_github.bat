@@ -13,9 +13,15 @@ if %errorlevel% neq 0 (
 git push -u origin main
 
 echo.
-echo [2/3] Gerando pacote estatico atualizado para o GitHub Pages (site_dist)...
-set "PYTHONPATH=%CD%;%CD%\.venv\Lib\site-packages"
-python build_github_pages.py
+echo [2/3] Gerando pacote estatico atualizado com varredura real para o GitHub Pages (site_dist)...
+set "PYTHONDONTWRITEBYTECODE=1"
+set "GITHUB_PAGES_SCAN=true"
+if exist "%LOCALAPPDATA%\Heuristika\venv-sinais\Scripts\python.exe" (
+    "%LOCALAPPDATA%\Heuristika\venv-sinais\Scripts\python.exe" build_github_pages.py
+) else (
+    set "PYTHONPATH=%CD%;%CD%\.venv\Lib\site-packages"
+    python build_github_pages.py
+)
 
 echo.
 echo [3/3] Publicando portal estatico 24/7 em https://lsschneider24.github.io/heuristika/ ...
